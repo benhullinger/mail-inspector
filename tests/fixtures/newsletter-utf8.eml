@@ -1,0 +1,66 @@
+Return-Path: <bounce@news.example.org>
+Received: from out.example.org (out.example.org [198.51.100.7])
+	by mx.example.net with ESMTPS id abc; Tue, 10 Nov 2026 08:00:05 -0600
+Received: from app.example.org by out.example.org with ESMTP id def; Tue, 10 Nov 2026 08:00:01 -0600
+Authentication-Results: mx.example.net; spf=pass smtp.mailfrom=news.example.org;
+ dkim=pass header.d=example.org; dmarc=fail header.from=example.org
+From: =?UTF-8?Q?Caf=C3=A9_Ol=C3=A9?= <news@example.org>
+To: "Doe, Jane" <jane@example.net>, bob@example.net
+Subject: =?UTF-8?B?TWVudSBkZSBub8OrbCDwn46E?=
+ =?UTF-8?Q?_=E2=80=94_r=C3?= =?UTF-8?Q?=A9servez?=
+Date: Tue, 10 Nov 2026 08:00:00 -0600
+Message-ID: <x1@example.org>
+MIME-Version: 1.0
+Content-Type: multipart/mixed; boundary="==MIX=="
+
+This is a multi-part message in MIME format.
+
+--==MIX==
+Content-Type: multipart/alternative; boundary="==ALT=="
+
+--==ALT==
+Content-Type: text/plain; charset=utf-8
+Content-Transfer-Encoding: quoted-printable
+
+Caf=C3=A9 Ol=C3=A9 =E2=80=94 the winter menu is here.=20
+Soft=
+ break joined.
+
+--==ALT==
+Content-Type: multipart/related; boundary="==REL=="; type="text/html"
+
+--==REL==
+Content-Type: text/html; charset=utf-8
+Content-Transfer-Encoding: 8bit
+
+<!DOCTYPE html><html lang="en"><head><meta charset="utf-8"><title>Winter menu</title></head><body><div style="display:none;max-height:0;overflow:hidden">Crème brûlée is back for winter.&zwnj;&nbsp;&zwnj;&nbsp;&zwnj;&nbsp;&zwnj;&nbsp;&zwnj;&nbsp;&zwnj;&nbsp;</div><p>Crème brûlée — “quoted” ✓</p><img src="cid:logo@example.org" alt="Café Olé logo" width="120"><a href="https://example.org/menu?utm_source=email&amp;utm_campaign=winter">See the menu</a></body></html>
+--==REL==
+Content-Type: image/png
+Content-Transfer-Encoding: base64
+Content-ID: <logo@example.org>
+Content-Disposition: inline
+
+iVBORw0KGgoAAAANSUhEUgAAAHgAAAAkCAIAAADNSmkJAAAAdklEQVR4nO3QQQ2AMAAEwVroDweY
+wUSF46UO6JdsJrn35jLjXc9x87qP0/ne+Nuhagc06FYHNOhWBzToVgc06FYHNOhWBzToVgc06FYH
+NOhWBzToVgc06FYHNOhWBzToVgc06FYHNOhWBzToVgc06FYHNOhWZwM0w6BCC7nFqgAAAABJRU5E
+rkJggg==
+--==REL==--
+
+--==ALT==--
+
+--==MIX==
+Content-Type: application/pdf; name="menu.pdf"
+Content-Disposition: attachment; filename*=UTF-8''men%C3%BA%20d%C3%A9cembre.pdf
+Content-Transfer-Encoding: base64
+
+JVBERi0xLjQKJcOkw7zDtsOfCg==
+--==MIX==
+Content-Type: message/rfc822
+Content-Disposition: attachment
+
+From: someone@example.com
+Subject: Fwd: Original note
+Content-Type: text/plain; charset=utf-8
+
+Forwarded body.
+--==MIX==--
