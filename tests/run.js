@@ -216,5 +216,130 @@ test('source highlighter keeps one line per source line and escapes HTML', () =>
   assert.ok(!/<script>/.test(lines.join('')));
 });
 
+console.log('\nZip files and HTML bundles');
+const zlib = require('zlib');
+const Zip = require('../js/zip.js');
+const { zip: makeZip } = require('./lib/zip-writer.js');
+const seeded = (n, seed = 7) => { const b = new Uint8Array(n); let x = seed; for (let i = 0; i < n; i++) { x = (x * 1103515245 + 12345) >>> 0; b[i] = x >>> 24; } return b; };
+const words = n => enc.encode(Array.from({ length: n }, (_, i) => ['table', 'td', 'style', 'width', 'email', 'preview', 'image'][(i * 7 + (i >> 3)) % 7]).join(' '));
+
+test('DEFLATE matches zlib: stored, fixed and dynamic blocks, long matches', () => {
+  const inputs = [new Uint8Array(0), enc.encode('a'), words(20000), seeded(70000), new Uint8Array(100000).fill(65)];
+  const settings = [{ level: 0 }, { level: 1 }, { level: 9 }, { level: 6, strategy: zlib.constants.Z_FIXED }, { level: 6, strategy: zlib.constants.Z_HUFFMAN_ONLY }];
+  for (const input of inputs) for (const o of settings) {
+    const out = Zip.inflateRaw(new Uint8Array(zlib.deflateRawSync(input, o)), 0);
+    assert.ok(Buffer.from(out).equals(Buffer.from(input)), `${input.length} bytes, ${JSON.stringify(o)}`);
+  }
+});
+test('damaged DEFLATE data throws instead of returning garbage silently', () => {
+  const comp = zlib.deflateRawSync(words(3000));
+  assert.throws(() => Zip.inflateRaw(new Uint8Array(comp.subarray(0, comp.length >> 1)), 0));
+});
+test('CRC-32 matches zlib', () => {
+  for (const b of [new Uint8Array(0), words(999), seeded(5000)]) assert.equal(Zip.crc32(b), zlib.crc32(b));
+});
+test('reads UTF-8, unflagged UTF-8 (macOS) and CP437 names', () => {
+  const z = Zip.read(makeZip([
+    { name: 'café/ñ.png', data: enc.encode('1') },
+    { name: 'mac-café.png', data: enc.encode('2'), utf8: false },
+    { name: 'dos', nameBytes: Uint8Array.from([0x52, 0x82, 0x73, 0x75, 0x6d, 0x82, 0x2e, 0x70, 0x6e, 0x67]), data: enc.encode('3'), utf8: false },
+  ]));
+  assert.deepEqual(z.entries.map(e => e.name), ['café/ñ.png', 'mac-café.png', 'Résumé.png']);
+  assert.equal(Zip.CP437.length, 128);
+});
+test('stored entries, data descriptors and data in front of the archive', () => {
+  const files = [{ name: 'a.txt', data: words(500), method: 0 }, { name: 'b.txt', data: words(800), descriptor: true }];
+  for (const z of [Zip.read(makeZip(files)), Zip.read(makeZip(files, { prefix: 'MZ'.padEnd(700, '\0') }))]) {
+    const got = z.entries.map(e => Buffer.from(z.data(e)).toString());
+    assert.deepEqual(got, files.map(f => Buffer.from(f.data).toString()));
+    assert.ok(z.entries.every(e => e.crcOk));
+  }
+});
+test('build() writes a zip that read() and the checksums agree on', () => {
+  const files = [{ name: 'Promo/index.html', data: enc.encode('<p>hi</p>') }, { name: 'Promo/assets/ä.png', data: seeded(300) }];
+  const z = Zip.read(Zip.build(files));
+  assert.deepEqual(z.entries.map(e => e.name), files.map(f => f.name));
+  assert.ok(Buffer.from(z.data(z.entries[1])).equals(Buffer.from(files[1].data)) && z.entries[1].crcOk);
+});
+test('a file that is not a zip gives a clear error', () => {
+  assert.throws(() => Zip.read(enc.encode('From: a@b.test\r\n\r\nhi')), /isn’t a zip/);
+});
+test('sniffing: zip by magic bytes or extension', () => {
+  assert.equal(Mime.sniff(F.emailBundleZip(), 'x.bin'), 'zip');
+  assert.equal(Mime.sniff(new Uint8Array([1, 2, 3, 4]), 'promo.ZIP'), 'zip');
+});
+test('bundle: finds index.html inside a top folder and skips Mac junk', () => {
+  const c = Zip.contents(F.emailBundleZip());
+  assert.deepEqual(c.pages, ['autumn-blends/index.html']);
+  assert.ok(!c.files.some(e => /__MACOSX|DS_Store/.test(e.name)));
+});
+test('bundle: title becomes the subject, assets become files named relative to the HTML', () => {
+  const m = Zip.openBundle(F.emailBundleZip(), 'Autumn handoff.zip');
+  assert.equal(m.subject, 'Lumen Coffee — autumn blends');
+  assert.equal(m.kind, 'html');
+  assert.equal(m.bundle.entry, 'autumn-blends/index.html');
+  assert.ok(m.attachments.some(a => a.name === 'assets/img/logo.png' && a.path === 'autumn-blends/assets/img/logo.png' && a.mime === 'image/png'));
+  assert.equal(m.attachments.find(a => a.name.endsWith('.woff2')).mime, 'font/woff2');
+});
+test('bundle: references from HTML, VML, srcset and the stylesheet’s own folder', () => {
+  const b = Zip.openBundle(F.emailBundleZip(), 'x.zip').bundle;
+  for (const p of ['assets/css/styles.css', 'assets/img/logo.png', 'assets/img/bg.png', 'assets/img/badge.png', 'assets/img/badge@2x.png', 'assets/fonts/lumen-display.woff2', 'assets/img/hero.png']) {
+    assert.ok(b.used.includes('autumn-blends/' + p), p);
+  }
+  assert.ok(/prefers-color-scheme/.test(b.css));
+});
+test('bundle: missing file, upper/lower case mismatch, unused file; template tags ignored', () => {
+  const b = Zip.openBundle(F.emailBundleZip(), 'x.zip').bundle;
+  assert.deepEqual(b.missing.map(m => m.ref), ['assets/img/footer-mark.png']);
+  assert.deepEqual(b.caseMismatch.map(m => [m.ref, m.actual]), [['assets/img/Hero.PNG', 'assets/img/hero.png']]);
+  assert.deepEqual(b.unused, ['assets/img/hero-old.png']);
+});
+test('bundle paths: ./, ../, %20, query strings and root-relative', () => {
+  const find = Zip.finder(['site/index.html', 'site/assets/my logo.png', 'shared/x.png']);
+  assert.equal(find('site', './assets/my%20logo.png?v=3#a').index, 1);
+  assert.equal(find('site/assets', '../assets/my logo.png').index, 1);
+  assert.equal(find('site', '../shared/x.png').index, 2);
+  assert.equal(find('site', '/assets/my logo.png').index, 1);
+  assert.equal(find('site', 'https://cdn.example.com/x.png'), null);
+  assert.equal(find('site', '{{img}}'), null);
+});
+test('zip with several emails in folders: one page each, scoped to its folder', () => {
+  const z = makeZip([
+    { name: 'desktop/index.html', data: enc.encode('<title>Desktop</title><img src="img/a.png">') },
+    { name: 'desktop/img/a.png', data: F.png() },
+    { name: 'mobile/index.html', data: enc.encode('<title>Mobile</title><img src="img/b.png">') },
+    { name: 'mobile/img/b.png', data: F.png() },
+  ]);
+  assert.deepEqual(Zip.contents(z).pages, ['desktop/index.html', 'mobile/index.html']);
+  const m = Zip.openBundle(z, 'two.zip', 'mobile/index.html');
+  assert.equal(m.subject, 'Mobile');
+  assert.deepEqual(m.attachments.map(a => a.name), ['img/b.png']);
+  assert.deepEqual(m.bundle.unused, []);
+});
+test('zip of .eml files is listed as emails, not pages', () => {
+  const c = Zip.contents(makeZip([{ name: 'mail/one.eml', data: F.newsletterEml() }, { name: 'two.msg', data: F.outlookRtfMsg() }]));
+  assert.deepEqual(c.pages, []);
+  assert.deepEqual(c.emails, ['two.msg', 'mail/one.eml']);
+});
+test('checks: missing, case mismatch and relative-path messages for a bundle', () => {
+  const m = Zip.openBundle(F.emailBundleZip(), 'x.zip');
+  const img = (i, src) => ({ i, src, alt: 'x', width: 10, height: 10, widthAttr: true, scheme: /^assets/.test(src) ? 'relative' : 'other', pixel: false, hidden: false, link: -1 });
+  const a = { hasHtml: true, htmlBytes: 2000, textBytes: 0, preview: { text: 'Hi', hidden: true }, links: [], merge: [], lang: 'en', viewport: true,
+    tables: { total: 0, layout: 0, presentation: 0 }, dark: { styles: true, meta: '' }, hasPlainText: false,
+    images: [img(0, 'assets/img/logo.png'), img(1, 'assets/img/footer-mark.png')] };
+  const rt = { ready: true, imagesOn: true, images: [{ broken: false }, { broken: true }] };
+  const checks = Inspect.buildChecks(a, m, Inspect.headerInfo([]), rt);
+  const by = t => checks.find(c => c.title.startsWith(t));
+  assert.equal(by('1 file is missing from the zip').level, 'error');
+  assert.deepEqual(by('1 file is missing from the zip').refs, { type: 'image', idx: [1] });
+  assert.equal(by('File names differ').level, 'warn');
+  assert.equal(by('2 images use relative paths').level, 'info');
+  assert.equal(by('1 file in the zip isn’t used').level, 'info');
+  assert.ok(!checks.some(c => /didn’t load/.test(c.title)), 'the missing image is not reported twice');
+  // The same HTML opened on its own: relative paths are a warning.
+  const alone = Inspect.buildChecks(a, Mime.parseHtml(enc.encode(m.html), 'index.html'), Inspect.headerInfo([]), rt);
+  assert.equal(alone.find(c => /relative paths/.test(c.title)).level, 'warn');
+});
+
 console.log(`\n${passed} passed, ${failed} failed\n`);
 process.exit(failed ? 1 : 0);

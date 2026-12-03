@@ -19,7 +19,7 @@
       <svg width="16" height="14" viewBox="0 0 16 14" fill="none" stroke="currentColor" stroke-width="1.8"><rect x="1" y="1" width="14" height="12" rx="1"/><path d="M6 1v12"/></svg>
     </button>
     <span class="logo">Mail<span>.</span>Inspector</span>
-    <span class="topbar-sub">EML · MSG · HTML</span>
+    <span class="topbar-sub">EML · MSG · HTML · ZIP</span>
     <span class="topbar-local" title="Files are read in this browser and stored in its local database. Nothing is uploaded.">Local only</span>
     <div class="topbar-actions">
       <button class="bar-btn" data-act="theme" aria-label="Switch light or dark theme" title="Switch theme">
@@ -37,9 +37,10 @@
     </div>
     <button class="add" id="add" data-act="pick" type="button">
       <span class="add-label">+ Add email</span>
-      <span class="add-sub">.eml · .msg · .html · drop or paste</span>
+      <span class="add-sub">.eml .msg .html .zip — drop or paste</span>
     </button>
-    <input type="file" id="file-input" multiple hidden accept=".eml,.msg,.html,.htm,.mht,.mhtml,.emlx,.txt,message/rfc822,application/vnd.ms-outlook,text/html">
+    <input type="file" id="file-input" multiple hidden accept=".eml,.msg,.html,.htm,.mht,.mhtml,.emlx,.txt,.zip,message/rfc822,application/vnd.ms-outlook,text/html,application/zip">
+    <input type="file" id="folder-input" hidden webkitdirectory>
     <div class="search"><input type="search" id="search" placeholder="Search" aria-label="Search emails" autocomplete="off"></div>
     <div class="list" id="list" role="listbox" aria-label="Emails"></div>
   </aside>
@@ -65,12 +66,14 @@
     <dt><kbd>I</kbd></dt><dd>Show or hide the inspector</dd>
     <dt><kbd>Del</kbd></dt><dd>Delete the open email (you can undo)</dd>
     <dt><kbd>Ctrl</kbd> <kbd>V</kbd></dt><dd>Paste email source or HTML to add it</dd>
+    <dt>Drop</dt><dd>Files, a .zip with index.html and assets, or that folder unzipped</dd>
   </dl>
   <p class="help-foot">Emails are parsed in this browser and kept in its local storage. Nothing is uploaded. Opening an email with images on loads its remote images, which can tell the sender it was opened.</p>
 </dialog>
 
 <script src="js/mime.js"></script>
 <script src="js/msg.js"></script>
+<script src="js/zip.js"></script>
 <script src="js/inspect.js"></script>
 <script src="js/sample.js"></script>
 <script src="js/app.js"></script>

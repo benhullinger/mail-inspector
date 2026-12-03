@@ -368,7 +368,11 @@
     'application/zip': 'zip', 'text/csv': 'csv', 'application/json': 'json',
   };
   const MIME_BY_EXT = Object.fromEntries(Object.entries(EXT).map(([k, v]) => [v, k]));
-  MIME_BY_EXT.jpeg = 'image/jpeg';
+  MIME_BY_EXT.jpeg = MIME_BY_EXT.jpg = 'image/jpeg';
+  Object.assign(MIME_BY_EXT, {
+    avif: 'image/avif', ico: 'image/x-icon', woff: 'font/woff', woff2: 'font/woff2', ttf: 'font/ttf', otf: 'font/otf',
+    mp4: 'video/mp4', webm: 'video/webm', mp3: 'audio/mpeg', js: 'text/javascript', xml: 'application/xml', md: 'text/markdown',
+  });
   MIME_BY_EXT.htm = 'text/html';
   MIME_BY_EXT.msg = 'application/vnd.ms-outlook';
   MIME_BY_EXT.docx = 'application/vnd.openxmlformats-officedocument.wordprocessingml.document';
@@ -525,8 +529,10 @@
   function sniff(input, filename) {
     const u8 = toU8(input);
     if (u8.length >= 8 && u8[0] === 0xd0 && u8[1] === 0xcf && u8[2] === 0x11 && u8[3] === 0xe0) return 'msg';
+    if (u8.length >= 4 && u8[0] === 0x50 && u8[1] === 0x4b && ((u8[2] === 3 && u8[3] === 4) || (u8[2] === 5 && u8[3] === 6) || (u8[2] === 7 && u8[3] === 8))) return 'zip';
     const ext = (/\.([a-z0-9]+)$/i.exec(filename || '') || [])[1];
     const lower = ext ? ext.toLowerCase() : '';
+    if (lower === 'zip') return 'zip';
     let head = bytesToBin(u8.subarray(0, 2048)).replace(/^﻿|^\xef\xbb\xbf/, '').replace(/^\s+/, '');
     if (u8[0] === 0xff && u8[1] === 0xfe) head = new TextDecoder('utf-16le').decode(u8.subarray(0, 2048)).replace(/^﻿?\s*/, '');
     const looksHeaders = /^(From [^\n]*\n)?[A-Za-z][\w-]*:[ \t]?\S/.test(head);
