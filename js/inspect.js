@@ -263,8 +263,9 @@
     a.title = (doc.title || '').trim();
     a.viewport = !!doc.querySelector('meta[name="viewport" i]');
     const csMeta = doc.querySelector('meta[name="color-scheme" i], meta[name="supported-color-schemes" i]');
+    const css = html + (msg.bundle && msg.bundle.css ? msg.bundle.css : ''); // a zip's linked stylesheets
     a.dark = {
-      styles: /prefers-color-scheme\s*:\s*dark/i.test(html) || /\[data-ogs[cb]\]/i.test(html),
+      styles: /prefers-color-scheme\s*:\s*dark/i.test(css) || /\[data-ogs[cb]\]/i.test(css),
       meta: csMeta ? (csMeta.getAttribute('content') || '') : '',
     };
 
@@ -314,7 +315,8 @@
       const width = w != null ? w : sw, height = h != null ? h : sh;
       const low = src.toLowerCase();
       const scheme = !src ? 'none' : low.startsWith('cid:') ? 'cid' : low.startsWith('data:') ? 'data'
-        : low.startsWith('https:') ? 'https' : low.startsWith('http:') ? 'http' : 'other';
+        : low.startsWith('https:') ? 'https' : low.startsWith('http:') ? 'http'
+          : !/^[a-z][a-z0-9+.-]*:/.test(low) && !low.startsWith('//') && !/\{\{|\*\||%%|\$\{/.test(low) ? 'relative' : 'other';
       const link = el.closest('a[href]');
       findMerge(src, 'image', a.merge);
       return {
@@ -351,6 +353,11 @@
 
   const plural = (n, one, many) => `${n} ${n === 1 ? one : (many || one + 's')}`;
   const quote = s => `“${s}”`;
+  const listOf = (items, n = 4) => {
+    const shown = items.slice(0, n).map(quote);
+    if (items.length > n) shown.push(`${items.length - n} more`);
+    return shown.length > 1 ? shown.slice(0, -1).join(', ') + ' and ' + shown[shown.length - 1] : shown[0] || '';
+  };
 
   /**
    * a: analyze() result, msg: parsed message, hi: headerInfo(), rt: runtime image
@@ -407,10 +414,44 @@
       if (httpImgs.length) add('Content', 'warn', `${plural(httpImgs.length, 'image uses', 'images use')} http://`, 'Some clients block or flag images that aren’t served over https.', { type: 'image', idx: httpImgs.map(i => i.i) });
       const httpLinks = a.links.filter(l => l.kind === 'http');
       if (httpLinks.length) add('Content', 'info', `${plural(httpLinks.length, 'link uses', 'links use')} http://`, 'Browsers may show a “not secure” warning. Use https where the site supports it.', { type: 'link', idx: httpLinks.map(l => l.i) });
+      // Files next to the HTML: a zip with index.html and its assets, or relative paths without them.
+      const relImgs = a.images.filter(i => i.scheme === 'relative');
+      const b = msg.bundle;
+      const missingRefs = new Set(b ? b.missing.map(m => m.ref) : []);
+      // Images that other checks already explain aren't reported again as "didn't load".
+      const covered = new Set((b ? a.images.filter(i => missingRefs.has(i.src)) : relImgs).map(i => i.i));
+      a.images.forEach(i => { if (/\{\{|\{%|\*\||%%|\$\{/.test(i.src)) covered.add(i.i); });
+      if (b) {
+        if (b.missing.length) {
+          add('Content', 'error', `${plural(b.missing.length, 'file is', 'files are')} missing from the zip`,
+            `The HTML points to ${listOf(b.missing.map(m => m.ref))}, but ${b.missing.length === 1 ? 'it isn’t' : 'they aren’t'} in the zip. Check the spelling and the folder.`,
+            covered.size ? { type: 'image', idx: [...covered] } : null);
+        } else if (b.used.length) {
+          add('Content', 'pass', 'Every file the HTML uses is in the zip', `${plural(b.used.length, 'file')} found.`);
+        }
+        if (b.caseMismatch.length) {
+          add('Content', 'warn', 'File names differ in upper and lower case',
+            b.caseMismatch.slice(0, 3).map(m => `${quote(m.ref)} is ${quote(m.actual)} in the zip`).join('; ') +
+            '. That works on Windows and Mac, but web servers and most email platforms treat them as different files, so these break once they’re uploaded.');
+        }
+        if (relImgs.length) {
+          add('Content', 'info', `${plural(relImgs.length, 'image uses a relative path', 'images use relative paths')}`,
+            'They load from the zip here. Before sending, the images have to be hosted and these paths replaced with full https:// URLs. Some email platforms do this when you import a zip.',
+            { type: 'image', idx: relImgs.map(i => i.i) });
+        }
+        if (b.unused.length) {
+          add('Content', 'info', `${plural(b.unused.length, 'file in the zip isn’t', 'files in the zip aren’t')} used`,
+            `Nothing in the HTML points to ${listOf(b.unused)}.`);
+        }
+      } else if (relImgs.length) {
+        add('Content', 'warn', `${plural(relImgs.length, 'image uses a relative path', 'images use relative paths')}`,
+          `Paths like ${quote(relImgs[0].src)} only work next to their files, so these images won’t show in an email. To preview them, open the zip or folder that has the HTML and its assets.`,
+          { type: 'image', idx: relImgs.map(i => i.i) });
+      }
       if (rt && rt.ready && rt.imagesOn) {
-        const broken = a.images.filter(i => rt.images[i.i] && rt.images[i.i].broken);
+        const broken = a.images.filter(i => rt.images[i.i] && rt.images[i.i].broken && !covered.has(i.i));
         if (broken.length) add('Content', 'error', `${plural(broken.length, 'image', 'images')} didn’t load`, 'Recipients will see an empty box or alt text. Check that the URLs are public and spelled right.', { type: 'image', idx: broken.map(i => i.i) });
-        else if (a.images.length) add('Content', 'pass', 'All images loaded');
+        else if (a.images.length && !covered.size) add('Content', 'pass', 'All images loaded');
       }
     }
 
@@ -465,7 +506,8 @@
   const INVERT_CSS = 'html{filter:invert(1) hue-rotate(180deg)!important;background:#fff!important}' +
     'img,video,picture,[background],[style*="background-image"],[style*="background:url"],[style*="background: url"]{filter:invert(1) hue-rotate(180deg)!important}' +
     'picture img,[background] img,[style*="background-image"] img,[style*="background:url"] img,[style*="background: url"] img{filter:none!important}';
-  const HIGHLIGHT_CSS = '[data-mi-hl]{outline:3px solid #DD614C!important;outline-offset:2px!important;box-shadow:0 0 0 7px rgba(221,97,76,.28)!important}';
+  const NOWHERE = 'data:,'; // stands in for files that can't be found, so nothing is requested
+  const HIGHLIGHT_CSS ='[data-mi-hl]{outline:3px solid #DD614C!important;outline-offset:2px!important;box-shadow:0 0 0 7px rgba(221,97,76,.28)!important}';
 
   /**
    * opts: { scheme: 'light'|'dark'|'invert', images: boolean, resolve(url) → blob URL | null }
@@ -494,20 +536,48 @@
     });
     doc.querySelectorAll('img[loading]').forEach(el => el.removeAttribute('loading'));
 
-    const fixCss = css => css.replace(/url\(\s*(['"]?)(cid:[^'")\s]+)\1\s*\)/gi, (m, q, ref) => {
-      const u = opts.resolve && opts.resolve(ref);
+    // cid: references and, for zips, paths to files next to the HTML. A local path
+    // that can't be resolved must not load at all: in the iframe it would resolve
+    // against this app's own address (and could even find the app's files).
+    const local = v => !!v && !/^[a-z][a-z0-9+.-]*:/i.test(v) && !v.startsWith('//') && v[0] !== '#';
+    const swap = v => {
+      const t = v.trim();
+      const u = opts.resolve && t && !/^(data|blob|https?):/i.test(t) ? opts.resolve(t) : null;
+      return u || (local(t) ? NOWHERE : null);
+    };
+    const fixCss = css => css.replace(/url\(\s*(['"]?)([^'")]*?)\1\s*\)/gi, (m, q, ref) => {
+      const u = swap(ref);
       return u ? `url("${u}")` : m;
     });
-    if (opts.resolve) {
-      doc.querySelectorAll('[src], [background], [poster], [srcset]').forEach(el => {
-        for (const name of ['src', 'background', 'poster']) {
-          const v = el.getAttribute(name);
-          if (!v) continue;
-          const u = opts.resolve(v.trim());
-          if (u) el.setAttribute(name, u);
-        }
+    if (opts.stylesheet) {
+      doc.querySelectorAll('link[href]').forEach(el => {
+        if (!/\bstylesheet\b/i.test(el.getAttribute('rel') || '')) return;
+        const css = opts.stylesheet(el.getAttribute('href'));
+        if (css == null) return;
+        const st = doc.createElement('style');
+        st.textContent = css;
+        if (el.getAttribute('media')) st.setAttribute('media', el.getAttribute('media'));
+        el.replaceWith(st);
       });
     }
+    doc.querySelectorAll('[src], [background], [poster], [srcset]').forEach(el => {
+      for (const name of ['src', 'background', 'poster']) {
+        const v = el.getAttribute(name);
+        if (!v) continue;
+        const u = swap(v);
+        if (u) el.setAttribute(name, u);
+      }
+      const set = el.getAttribute('srcset');
+      if (set && !/^\s*data:/i.test(set)) {
+        el.setAttribute('srcset', set.split(',').map(c => {
+          const parts = c.trim().split(/\s+/);
+          const u = parts[0] && swap(parts[0]);
+          if (u) parts[0] = u;
+          return parts.join(' ');
+        }).join(', '));
+      }
+    });
+    doc.querySelectorAll('link[href]').forEach(el => { if (local(el.getAttribute('href').trim())) el.remove(); });
     doc.querySelectorAll('[style]').forEach(el => {
       const v = el.getAttribute('style');
       const n = rewriteScheme(fixCss(v), dark);

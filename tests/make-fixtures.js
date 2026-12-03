@@ -10,6 +10,7 @@ const out = {
   'newsletter-utf8.eml': F.newsletterEml(),
   'outlook-html.msg': F.outlookHtmlMsg(),
   'outlook-rtf-only.msg': F.outlookRtfMsg(),
+  'email-bundle.zip': F.emailBundleZip(),
 };
 for (const [name, bytes] of Object.entries(out)) {
   fs.writeFileSync(path.join(dir, name), bytes);

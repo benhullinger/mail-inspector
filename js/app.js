@@ -7,11 +7,11 @@
   'use strict';
 
   // Bump when parsing or stored metadata changes: older records are re-parsed from their raw bytes.
-  const PV = 2;
+  const PV = 3;
   const WIDTHS = [0, 768, 600, 414, 375, 320];
   const SCHEMES = ['light', 'dark', 'invert'];
   const TABS = ['preview', 'source', 'text', 'headers', 'files'];
-  const ACCEPT = /\.(eml|msg|html?|mht|mhtml|emlx|txt)$/i;
+  const ACCEPT = /\.(eml|msg|html?|mht|mhtml|emlx|txt|zip)$/i;
 
   const $ = (s, el = document) => el.querySelector(s);
   const $$ = (s, el = document) => [...el.querySelectorAll(s)];
@@ -117,7 +117,8 @@
   function parseRecord(rec) {
     let u8 = new Uint8Array(rec.raw);
     if (/\.emlx$/i.test(rec.name)) u8 = stripEmlx(u8);
-    let p = parseBytes(rec.type, u8, rec.name);
+    // A zip holds index.html and its assets; `entry` says which page when it has several.
+    let p = rec.type === 'zip' ? Zip.openBundle(u8, rec.name, rec.entry) : parseBytes(rec.type, u8, rec.name);
     for (const idx of rec.path || []) {
       const att = p.attachments[idx];
       if (!att) throw new Error('The attached message is missing.');
@@ -141,6 +142,7 @@
   }
 
   function referenced(p) {
+    if (p.bundle) return p.attachments.map(a => p.bundle.used.includes(a.path));
     const html = (p.html || '').toLowerCase();
     return p.attachments.map(a =>
       (!!a.contentId && html.includes('cid:' + a.contentId.toLowerCase())) ||
@@ -154,7 +156,7 @@
     return {
       snippet: a.preview.text.slice(0, 140),
       issues: { error: s.error, warn: s.warn },
-      files: p.attachments.filter((att, i) => !refs[i] && !(att.inline && /^image\//.test(att.mime))).length,
+      files: p.bundle ? 0 : p.attachments.filter((att, i) => !refs[i] && !(att.inline && /^image\//.test(att.mime))).length,
     };
   }
 
@@ -171,31 +173,95 @@
     return rec;
   }
 
+  // Adds one file. A zip becomes one inbox item per index.html it holds
+  // (or per email file, when it's a zip of .eml / .msg files).
+  function addAny(buffer, name) {
+    const u8 = new Uint8Array(buffer);
+    if (Mime.sniff(u8, name) !== 'zip') return [addBytes(buffer, name)];
+    const c = Zip.contents(u8);
+    if (c.pages.length) return c.pages.slice(0, 40).map(entry => addBytes(buffer, name, { entry }));
+    if (c.emails.length) {
+      return c.emails.slice(0, 200).map(path => {
+        const data = c.zip.data(c.files.find(e => e.name === path));
+        return addBytes(data.slice().buffer, path.slice(path.lastIndexOf('/') + 1));
+      });
+    }
+    throw new Error('there’s no .html, .eml or .msg file in it.');
+  }
+
   async function addFiles(fileList) {
     const files = [...fileList];
     if (!files.length) return;
-    let first = null, count = 0;
+    const added = [];
     busy(true);
     for (const f of files) {
       if (f.name && /\.[a-z0-9]{2,5}$/i.test(f.name) && !ACCEPT.test(f.name)) {
-        toast(`${f.name} isn’t an email file. Use .eml, .msg or .html.`, { error: true });
+        toast(`${f.name} isn’t an email file. Use .eml, .msg, .html or a .zip.`, { error: true });
         continue;
       }
       try {
-        const rec = addBytes(await f.arrayBuffer(), f.name || 'Untitled.eml');
-        first = first || rec;
-        count++;
+        added.push(...addAny(await f.arrayBuffer(), f.name || 'Untitled.eml'));
       } catch (err) {
         console.error(err);
         toast(`Couldn’t read ${f.name}: ${err.message}`, { error: true });
       }
     }
     busy(false);
-    if (first) {
+    if (added.length) {
       renderList();
-      open(first.id);
-      toast(count === 1 ? `Added ${first.name}` : `Added ${count} emails`);
+      open(added[0].id);
+      const label = added.length === 1 ? (added[0].parsed.subject || added[0].name) : '';
+      toast(label ? `Added ${truncate(label, 60)}` : files.length === 1 ? `Added ${added.length} emails from ${files[0].name}` : `Added ${added.length} emails`);
     }
+  }
+
+  // A dropped or chosen folder (say, a zip that Safari unpacked) is packed
+  // into a zip so it's stored and opened like one.
+  async function folderToZip(name, entries) {
+    const files = [];
+    let bytes = 0;
+    for (const { path, file } of entries) {
+      if (Zip.isJunk(path)) continue;
+      bytes += file.size;
+      if (files.length >= 3000 || bytes > 300 * 1024 * 1024) throw new Error(`${name} is too big to open. Pick the folder with the email’s index.html.`);
+      files.push({ name: path, data: new Uint8Array(await file.arrayBuffer()) });
+    }
+    return new File([Zip.build(files)], name + '.zip', { type: 'application/zip' });
+  }
+
+  async function readDirEntry(dir, prefix, out) {
+    const reader = dir.createReader();
+    for (;;) {
+      const batch = await new Promise((ok, no) => reader.readEntries(ok, no));
+      if (!batch.length) return out;
+      for (const en of batch) {
+        if (en.isDirectory) await readDirEntry(en, prefix + en.name + '/', out);
+        else out.push({ path: prefix + en.name, file: await new Promise((ok, no) => en.file(ok, no)) });
+        if (out.length > 3000) return out;
+      }
+    }
+  }
+
+  async function addDropped(dt) {
+    const items = [...(dt.items || [])].filter(it => it.kind === 'file');
+    const entries = items.map(it => (it.webkitGetAsEntry ? it.webkitGetAsEntry() : null));
+    if (!entries.some(en => en && en.isDirectory)) { addFiles(dt.files); return; }
+    // Entries must be taken during the drop event; reading them can happen after.
+    const files = [];
+    busy(true);
+    try {
+      for (let i = 0; i < entries.length; i++) {
+        const en = entries[i];
+        if (en && en.isDirectory) files.push(await folderToZip(en.name, await readDirEntry(en, '', [])));
+        else if (en) files.push(await new Promise((ok, no) => en.file(ok, no)));
+      }
+    } catch (err) {
+      busy(false);
+      toast(`Couldn’t read the folder: ${err.message}`, { error: true });
+      return;
+    }
+    busy(false);
+    addFiles(files);
   }
 
   function addSample() {
@@ -250,6 +316,7 @@
   function senderLabel(p) {
     const f = p.from && p.from[0];
     if (f) return f.name || f.address;
+    if (p.bundle) return p.bundle.name || 'Zip file';
     return p.kind === 'html' ? 'HTML file' : 'Unknown sender';
   }
 
@@ -325,9 +392,10 @@
         <div class="welcome-drop" id="welcome-drop">
           <svg width="56" height="44" viewBox="0 0 56 44" fill="none" stroke="currentColor" stroke-width="2.5" aria-hidden="true"><rect x="2" y="2" width="52" height="40" rx="1"/><path d="m2 6 26 19L54 6"/></svg>
           <h1>Drop an email to inspect it</h1>
-          <p>Outlook .msg, .eml, or a saved .html email. You can also paste the source with <kbd>Ctrl</kbd>&nbsp;<kbd>V</kbd>.</p>
+          <p>Outlook .msg, .eml, a saved .html email, or a .zip with index.html and its assets folder. You can also paste the source with <kbd>Ctrl</kbd>&nbsp;<kbd>V</kbd>.</p>
           <div class="welcome-actions">
             <button class="btn btn-primary" data-act="pick">Choose files</button>
+            <button class="btn" data-act="pick-folder">Choose a folder</button>
             <button class="btn" data-act="sample">Load the sample</button>
           </div>
         </div>
@@ -402,7 +470,10 @@
     const metaBits = [];
     if (p.date) metaBits.push(`<b>${esc(fullDate(p.date))}</b>`);
     metaBits.push(esc(Inspect.fmtSize(rec.size || 0)));
-    metaBits.push(esc(rec.name));
+    if (p.bundle) {
+      metaBits.push(`${esc(rec.name)} › ${esc(p.bundle.entry)}`);
+      metaBits.push(`${p.attachments.length} other file${p.attachments.length === 1 ? '' : 's'}`);
+    } else metaBits.push(esc(rec.name));
     if (p.messageClass && p.messageClass !== 'IPM.Note') metaBits.push(esc(p.messageClass));
     rows.push([isFile ? 'File' : 'Date', `<span class="meta-line" title="${esc((p.headers.find(h => /^date$/i.test(h.name)) || {}).value || '')}">${metaBits.join(' · ')}</span>`]);
     if (a.hasHtml || p.text) {
@@ -427,7 +498,7 @@
       </header>
       <div class="tabs" role="tablist" aria-label="Message views">
         ${tabBtn('preview', 'Preview')}${tabBtn('source', 'Source')}${tabBtn('text', 'Text')}
-        ${tabBtn('headers', 'Headers', p.headers.length || '')}${tabBtn('files', 'Attachments', fileCount || '')}
+        ${tabBtn('headers', 'Headers', p.headers.length || '')}${tabBtn('files', p.bundle ? 'Files' : 'Attachments', fileCount || '')}
       </div>
       <div class="panes">
         <section class="pane" id="pane-preview" role="tabpanel" aria-label="Preview">${previewPaneHtml()}</section>
@@ -511,7 +582,30 @@
     });
   }
 
+  // Zips: paths relative to the HTML (or, inside a stylesheet, to that stylesheet).
+  function bundleIndex(dir, ref) {
+    const p = cur.p;
+    if (!cur.find) cur.find = Zip.finder(p.attachments.map(a => a.path || a.name));
+    const hit = cur.find(dir == null ? p.bundle.base : dir, ref);
+    return hit ? hit.index : null;
+  }
+
+  function stylesheetLoader() {
+    if (!cur.p.bundle) return null;
+    return href => {
+      const i = bundleIndex(null, href);
+      const att = i == null ? null : cur.p.attachments[i];
+      if (!att || !att.data) return null;
+      const dir = Zip.dirOf(att.path);
+      return Zip.rewriteCssUrls(Mime.decodeText(att.data, 'utf-8'), ref => {
+        const j = bundleIndex(dir, ref);
+        return j == null ? null : attUrl(j, true);
+      });
+    };
+  }
+
   function resolver() {
+    if (cur.p.bundle) return ref => { const i = bundleIndex(null, ref); return i == null ? null : attUrl(i, true); };
     const byCid = new Map(), byLoc = new Map();
     cur.p.attachments.forEach((att, i) => {
       if (att.contentId) byCid.set(att.contentId.toLowerCase(), i);
@@ -555,7 +649,7 @@
     }
     cur.rt = null;
     const doc = Inspect.renderDoc(html, {
-      scheme: prefs.scheme, images: prefs.images, resolve: resolver(),
+      scheme: prefs.scheme, images: prefs.images, resolve: resolver(), stylesheet: stylesheetLoader(),
       colorSchemeMeta: cur.a.dark.meta, darkStyles: cur.a.dark.styles,
     });
     const token = {};
@@ -739,7 +833,7 @@
   }
 
   function imageSrcForThumb(img) {
-    if (img.scheme === 'cid') return resolver()(img.src);
+    if (img.scheme === 'cid' || img.scheme === 'relative') return resolver()(img.src);
     if (img.scheme === 'data') return /^data:image\//i.test(img.src) ? img.src : null;
     if (img.scheme === 'https' || img.scheme === 'http') return prefs.images ? img.src : null;
     return null;
@@ -758,6 +852,10 @@
         if (img.scheme === 'http') chips.push('<span class="chip chip-warn">http</span>');
         if (img.scheme === 'cid') chips.push('<span class="chip">embedded</span>');
         if (img.scheme === 'data') chips.push('<span class="chip">data URI</span>');
+        if (img.scheme === 'relative') {
+          const inZip = cur.p.bundle && bundleIndex(null, img.src) != null;
+          chips.push(inZip ? '<span class="chip">from the zip</span>' : `<span class="chip chip-err">${cur.p.bundle ? 'not in the zip' : 'relative path'}</span>`);
+        }
         if (r && r.shown) chips.push(`<span class="chip">shown ${r.shown.w}×${r.shown.h}</span>`);
         if (r && r.natural) chips.push(`<span class="chip${r.shown && r.shown.w > r.natural.w * 1.05 ? ' chip-info' : ''}">actual ${r.natural.w}×${r.natural.h}</span>`);
         if (!img.widthAttr && !img.pixel) chips.push('<span class="chip chip-info">no width attr</span>');
@@ -767,7 +865,7 @@
           : img.alt.trim() === '' ? '<span class="empty">alt="" (decorative)</span>' : esc(img.alt);
         const src = img.scheme === 'data' ? 'data:' + esc(img.src.slice(5, img.src.indexOf(',') > 0 ? Math.min(img.src.indexOf(','), 40) : 40)) + '…' : esc(truncate(img.src, 140));
         return `<li class="irow" data-act="pick-ref" data-ref="image:${img.i}" tabindex="0">
-          <div class="thumb">${thumb ? `<img src="${esc(thumb)}" alt="" loading="lazy">` : `<span>${img.scheme === 'none' ? 'no src' : prefs.images ? 'remote' : 'blocked'}</span>`}</div>
+          <div class="thumb">${thumb ? `<img src="${esc(thumb)}" alt="" loading="lazy">` : `<span>${img.scheme === 'none' ? 'no src' : img.scheme === 'relative' ? 'missing' : prefs.images ? 'remote' : 'blocked'}</span>`}</div>
           <div><div class="irow-alt">${alt}</div><div class="irow-src">${src}</div>${chips.length ? `<div class="chips">${chips.join('')}</div>` : ''}</div>
         </li>`;
       }).join('')}</ol>`;
@@ -883,15 +981,18 @@
 
   function renderFiles() {
     const pane = $('#pane-files');
-    const atts = cur.p.attachments;
-    if (!atts.length) { pane.innerHTML = '<div class="pane-scroll"><div class="empty-note">No attachments.</div></div>'; return; }
-    pane.innerHTML = `<div class="pane-scroll"><ul class="files">${atts.map((att, i) => {
+    const atts = cur.p.attachments, b = cur.p.bundle;
+    const missing = b && b.missing.length
+      ? `<div class="callout callout-err"><b>Missing from the zip:</b> ${b.missing.map(m => `<code>${esc(m.ref)}</code>${m.from !== b.entry ? ` <span class="muted">(in ${esc(m.from)})</span>` : ''}`).join(', ')}</div>` : '';
+    if (!atts.length) { pane.innerHTML = `<div class="pane-scroll">${missing}<div class="empty-note">${b ? 'The zip has no other files.' : 'No attachments.'}</div></div>`; return; }
+    pane.innerHTML = `<div class="pane-scroll">${missing}<ul class="files">${atts.map((att, i) => {
       const type = attMime(att);
       const ext = (/\.([a-z0-9]{1,5})$/i.exec(att.name) || [])[1] || (att.isMessage ? 'msg' : 'file');
       const isImg = /^image\//.test(type) && att.data;
       const canOpenAsEmail = att.isMessage || /\.(eml|msg|html?|mht)$/i.test(att.name);
       const chips = [];
-      if (cur.refs[i]) chips.push('<span class="chip chip-ok">shown in body</span>');
+      if (b) chips.push(cur.refs[i] ? '<span class="chip chip-ok">used</span>' : '<span class="chip">not used</span>');
+      else if (cur.refs[i]) chips.push('<span class="chip chip-ok">shown in body</span>');
       else if (att.inline) chips.push('<span class="chip">inline</span>');
       if (att.isMessage) chips.push('<span class="chip chip-info">email</span>');
       return `<li class="file">
@@ -921,8 +1022,11 @@
         rec.meta = computeMeta(rec.parsed);
         emails.unshift(rec);
         persist(rec);
+      } else if (cur.p.bundle && /\.html?$/i.test(att.path)) {
+        // Another page in the same zip: open it with the zip's files.
+        rec = addBytes(cur.rec.raw, cur.rec.name, { entry: att.path });
       } else if (att.data) {
-        rec = addBytes(att.data.slice().buffer, att.name);
+        rec = addBytes(att.data.slice().buffer, att.name.slice(att.name.lastIndexOf('/') + 1));
       } else return;
       renderList();
       open(rec.id);
@@ -1011,6 +1115,25 @@
   const fileInput = $('#file-input');
   fileInput.addEventListener('change', () => { addFiles(fileInput.files); fileInput.value = ''; });
 
+  // A folder chosen with the picker: one zip per top-level folder.
+  const folderInput = $('#folder-input');
+  folderInput.addEventListener('change', async () => {
+    const groups = new Map();
+    for (const file of folderInput.files) {
+      const rel = file.webkitRelativePath || file.name;
+      const top = rel.includes('/') ? rel.slice(0, rel.indexOf('/')) : 'Folder';
+      if (!groups.has(top)) groups.set(top, []);
+      groups.get(top).push({ path: rel.slice(rel.indexOf('/') + 1), file });
+    }
+    folderInput.value = '';
+    busy(true);
+    const zips = [];
+    try { for (const [top, list] of groups) zips.push(await folderToZip(top, list)); }
+    catch (err) { busy(false); toast(`Couldn’t read the folder: ${err.message}`, { error: true }); return; }
+    busy(false);
+    addFiles(zips);
+  });
+
   document.addEventListener('click', e => {
     const item = e.target.closest('.item');
     const actEl = e.target.closest('[data-act]');
@@ -1021,6 +1144,7 @@
     const act = actEl.dataset.act;
     switch (act) {
       case 'pick': fileInput.click(); break;
+      case 'pick-folder': folderInput.click(); break;
       case 'sample': { const rec = addSample(); renderList(); open(rec.id); break; }
       case 'delete': e.stopPropagation(); remove([actEl.dataset.id]); break;
       case 'delete-current': if (cur) remove([cur.rec.id]); break;
@@ -1083,7 +1207,7 @@
         copy(['Text,URL,Host,Flags'].concat(cur.a.links.map(l => [l.text || (l.hasImage ? 'Image: ' + l.imgAlt : ''), l.href, l.host,
           [l.kind === 'http' ? 'http' : '', l.merge ? 'merge tag' : '', l.vague ? 'vague text' : '', l.kind === 'empty' ? 'empty' : ''].filter(Boolean).join(' ')].map(csvCell).join(','))).join('\n'), 'the links as CSV');
         break;
-      case 'download-att': { const att = cur.p.attachments[+actEl.dataset.i]; download(att.name, att.data); break; }
+      case 'download-att': { const att = cur.p.attachments[+actEl.dataset.i]; download(att.name.slice(att.name.lastIndexOf('/') + 1), att.data); break; }
       case 'open-att': openAttachment(+actEl.dataset.i); break;
       default: break;
     }
@@ -1186,7 +1310,7 @@
     e.preventDefault();
     if (e.type === 'dragenter') { dragDepth++; overlay.hidden = false; }
     if (e.type === 'dragleave') { dragDepth = Math.max(0, dragDepth - 1); if (!dragDepth) overlay.hidden = true; }
-    if (e.type === 'drop') { dragDepth = 0; overlay.hidden = true; addFiles(e.dataTransfer.files); }
+    if (e.type === 'drop') { dragDepth = 0; overlay.hidden = true; addDropped(e.dataTransfer); }
   }
   ['dragenter', 'dragover', 'dragleave', 'drop'].forEach(t => window.addEventListener(t, onDrag));
 
