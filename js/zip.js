@@ -6,6 +6,8 @@
  *  • inflateRaw()  DEFLATE decoder (RFC 1951). Synchronous, so parsing a
  *                  saved email never has to wait.
  *  • build()       writes an uncompressed .zip (used for dropped folders)
+ *  • unpack()      lists everything in a zip that opens as its own email,
+ *                  including zips inside the zip
  *  • openBundle()  turns a zip holding index.html and an assets folder into a
  *                  message: the HTML is the body, the other files are its
  *                  attachments, and every file the HTML points to is checked
@@ -13,9 +15,9 @@
  * Works in the browser (window.Zip) and in Node for the tests (module.exports).
  */
 (function (root, factory) {
-  if (typeof module === 'object' && module.exports) module.exports = factory(require('./mime.js'));
-  else root.Zip = factory(root.Mime);
-})(typeof self !== 'undefined' ? self : this, function (Mime) {
+  if (typeof module === 'object' && module.exports) module.exports = factory(require('./mime.js'), require('./refs.js'));
+  else root.Zip = factory(root.Mime, root.Refs);
+})(typeof self !== 'undefined' ? self : this, function (Mime, Refs) {
   'use strict';
 
   /* ── CRC-32 (the zip / PNG one) ────────────────────────────────────── */
@@ -275,7 +277,7 @@
     return out;
   }
 
-  /* ── Paths and references ──────────────────────────────────────────── */
+  /* ── Paths ─────────────────────────────────────────────────────────── */
 
   const JUNK = /(^|\/)(__MACOSX\/|\._)|(^|\/)(\.DS_Store|Thumbs\.db|desktop\.ini)$/i;
   const isJunk = name => JUNK.test(name);
@@ -293,14 +295,6 @@
     return out.join('/');
   }
 
-  const SCHEME = /^[a-z][a-z0-9+.-]*:/i;
-  const TEMPLATE = /\{\{|\{%|\*\||%%|\$\{|\[\[|<%/;
-  // A path to a file next to the HTML, not a URL, anchor or template tag.
-  function isLocalRef(ref) {
-    const r = String(ref || '').trim();
-    return !!r && !SCHEME.test(r) && !r.startsWith('//') && r[0] !== '#' && !TEMPLATE.test(r);
-  }
-
   // Returns (baseDir, ref) → { index, exact } | null for the given zip paths.
   // Exact names first, then a match that ignores upper/lower case.
   function finder(paths) {
@@ -310,7 +304,7 @@
       if (!lower.has(p.toLowerCase())) lower.set(p.toLowerCase(), i);
     });
     return (base, ref) => {
-      if (!isLocalRef(ref)) return null;
+      if (!Refs.isLocalRef(ref)) return null;
       const raw = String(ref).trim().replace(/\\/g, '/').replace(/[?#].*$/, '');
       let decoded = raw;
       try { decoded = decodeURIComponent(raw); } catch (e) { /* keep */ }
@@ -325,72 +319,50 @@
     };
   }
 
-  const URL_RE = /url\(\s*(['"]?)([^'")]*?)\1\s*\)/gi;
-
-  function cssRefs(css) {
-    const out = [];
-    let m;
-    URL_RE.lastIndex = 0;
-    while ((m = URL_RE.exec(css))) if (isLocalRef(m[2])) out.push({ ref: m[2].trim(), kind: 'css' });
-    return out;
-  }
-
-  function rewriteCssUrls(css, fn) {
-    return css.replace(URL_RE, (m, q, ref) => {
-      const u = isLocalRef(ref) ? fn(ref.trim()) : null;
-      return u ? `url("${u}")` : m;
-    });
-  }
-
-  function attrsOf(s) {
-    const out = {};
-    const re = /([^\s=/"']+)\s*(?:=\s*(?:"([^"]*)"|'([^']*)'|([^\s"'>]+)))?/g;
-    let m;
-    while ((m = re.exec(s))) {
-      const k = m[1].toLowerCase();
-      if (!(k in out)) out[k] = m[2] != null ? m[2] : m[3] != null ? m[3] : m[4] != null ? m[4] : '';
-    }
-    return out;
-  }
-
-  // Every local file the HTML points to: images, backgrounds, stylesheets, and
-  // url() in styles. Outlook-only VML inside conditional comments counts too.
-  function htmlRefs(html) {
-    const refs = [];
-    const push = (ref, kind) => {
-      const r = Mime.decodeEntities(String(ref || '')).trim();
-      if (isLocalRef(r)) refs.push({ ref: r, kind });
-    };
-    const tagRe = /<([a-z][\w:-]*)\b((?:[^>"']|"[^"]*"|'[^']*')*)>/gi;
-    let m;
-    while ((m = tagRe.exec(html))) {
-      const tag = m[1].toLowerCase(), at = attrsOf(m[2]);
-      if (at.src) push(at.src, tag === 'img' ? 'image' : 'file');
-      if (at.background) push(at.background, 'image');
-      if (at.poster) push(at.poster, 'image');
-      if (at.srcset) at.srcset.split(',').forEach(c => push(c.trim().split(/\s+/)[0], 'image'));
-      if (tag === 'link' && at.href && /\bstylesheet\b/i.test(at.rel || '')) push(at.href, 'stylesheet');
-    }
-    for (const r of cssRefs(html.replace(/&quot;|&#0*34;/gi, '"').replace(/&apos;|&#0*39;/gi, '\''))) push(r.ref, 'css');
-    return refs;
-  }
-
   /* ── Bundles: index.html + assets ──────────────────────────────────── */
 
-  // What a zip holds that can be opened: index.html pages (any HTML when
-  // there is no index.html), otherwise emails.
+  // What a zip holds that can be opened. An index.html owns the folder it's in, so
+  // emails and zips in that folder are its files, not separate emails.
   function contents(input) {
     const zip = read(input);
     const files = zip.entries.filter(e => !e.dir && !isJunk(e.name));
-    const byDepth = (a, b) => depth(a.name) - depth(b.name) || a.name.localeCompare(b.name);
-    const html = files.filter(e => /\.html?$/i.test(e.name));
-    const index = html.filter(e => /^index\.html?$/i.test(baseName(e.name)));
+    const named = re => files.filter(e => re.test(e.name))
+      .sort((a, b) => depth(a.name) - depth(b.name) || a.name.localeCompare(b.name)).map(e => e.name);
+    const html = named(/\.html?$/i);
+    const index = html.filter(n => /^index\.html?$/i.test(baseName(n)));
+    const owned = n => index.some(p => !dirOf(p) || n.startsWith(dirOf(p) + '/'));
     return {
       zip,
       files,
-      pages: (index.length ? index : html).sort(byDepth).map(e => e.name),
-      emails: files.filter(e => /\.(eml|msg|emlx)$/i.test(e.name)).sort(byDepth).map(e => e.name),
+      pages: index.length ? index : html,
+      emails: named(/\.(eml|msg|oft|emlx)$/i).filter(n => !owned(n)),
+      zips: named(/\.zip$/i).filter(n => !owned(n)),
     };
+  }
+
+  const MAX_PAGES = 40;   // each page is stored with its whole zip
+  const MAX_ITEMS = 200;
+
+  // Everything in a zip that becomes an inbox item, looking inside nested zips too:
+  // found: [{ name, data, entry? }], with `entry` for a page of the zip in `data`.
+  // One unreadable file goes to `failed` and doesn't stop the others.
+  function unpack(input, name) {
+    const out = { found: [], failed: [], skipped: 0 };
+    const add = (item, room) => { if (room && out.found.length < MAX_ITEMS) out.found.push(item); else out.skipped++; };
+    (function walk(u8, zipName, level) {
+      const c = contents(u8);
+      c.pages.forEach((entry, i) => add({ name: zipName, data: u8, entry }, i < MAX_PAGES));
+      for (const path of c.emails.concat(c.zips)) {
+        const label = baseName(path);
+        try {
+          const data = c.zip.data(c.files.find(e => e.name === path));
+          if (!c.zips.includes(path)) add({ name: label, data }, true);
+          else if (level < 3) walk(data, label, level + 1);
+          else throw new Error('it’s a zip inside too many other zips.');
+        } catch (err) { out.failed.push({ name: label, error: err }); }
+      }
+    })(Mime.toU8(input), name, 0);
+    return out;
   }
 
   function openBundle(input, zipName, entry) {
@@ -413,7 +385,7 @@
       return {
         name: base && e.name.startsWith(base + '/') ? e.name.slice(base.length + 1) : e.name,
         path: e.name, mime: Mime.mimeFromName(e.name), size: data ? data.length : e.usize, data,
-        contentId: '', contentLocation: '', inline: false, isMessage: /\.(eml|msg)$/i.test(e.name),
+        contentId: '', contentLocation: '', inline: false, isMessage: /\.(eml|msg|oft)$/i.test(e.name),
       };
     });
 
@@ -431,14 +403,16 @@
       used.add(att.path);
       return att;
     };
-    for (const r of htmlRefs(msg.html)) {
-      const att = check(base, r, pick.name);
-      if (att && r.kind === 'stylesheet' && att.data) {
-        const text = Mime.decodeText(att.data, 'utf-8');
-        css += text + '\n';
-        for (const cr of cssRefs(text)) check(dirOf(att.path), cr, att.path);
-      }
-    }
+    // A stylesheet has files of its own, and can import other stylesheets.
+    const sheets = new Set();
+    const readSheet = (att, r) => {
+      if (!att || !att.data || sheets.has(att) || !/^(stylesheet|import)$/.test(r.kind)) return;
+      sheets.add(att);
+      const text = Mime.decodeText(att.data, 'utf-8');
+      for (const cr of Refs.cssRefs(text)) readSheet(check(dirOf(att.path), cr, att.path), cr);
+      css += text + '\n';
+    };
+    for (const r of Refs.htmlRefs(msg.html)) readSheet(check(base, r, pick.name), r);
     // A zip with several emails in their own folders: keep each to its own files.
     if (c.pages.length > 1 && base) atts = atts.filter(a => a.path.startsWith(base + '/') || used.has(a.path));
 
@@ -454,6 +428,6 @@
 
   return {
     crc32, inflateRaw, read, build, contents, openBundle,
-    finder, htmlRefs, cssRefs, rewriteCssUrls, isLocalRef, isJunk, dirOf, joinPath, CP437,
+    unpack, finder, isJunk, dirOf, joinPath, CP437,
   };
 });
