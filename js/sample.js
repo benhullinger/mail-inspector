@@ -3,7 +3,8 @@
  * A fictional community-garden newsletter on reserved example domains. It has a
  * few deliberate problems (an unfilled merge tag, an image without alt text,
  * "click here", an http:// link and an image URL that can't load) so every
- * kind of check has something to show.
+ * kind of check has something to show. Round 2 fixes most of them, for trying
+ * the comparison.
  */
 (function (root) {
   'use strict';
@@ -21,12 +22,13 @@
       `<path d="M${x} ${y - 14}c-10-2-14-9-14-14 8 0 13 5 14 14z" fill="#5FA052"/>` +
       `<path d="M${x} ${y - 10}c9-3 14-9 13-15-8 1-13 7-13 15z" fill="#78B867"/>`;
   }
-  const heroSvg = '<svg xmlns="http://www.w3.org/2000/svg" width="1200" height="520" viewBox="0 0 600 260">' +
-    '<rect width="600" height="260" fill="#E6F0DA"/><circle cx="488" cy="72" r="40" fill="#F2C14E"/>' +
+  const heroSvg = round => '<svg xmlns="http://www.w3.org/2000/svg" width="1200" height="520" viewBox="0 0 600 260">' +
+    '<rect width="600" height="260" fill="#E6F0DA"/>' +
+    (round === 2 ? '<circle cx="470" cy="84" r="54" fill="#EF8E3C"/>' : '<circle cx="488" cy="72" r="40" fill="#F2C14E"/>') +
     '<path d="M0 150Q150 112 300 140T600 128V260H0Z" fill="#B7D49C"/>' +
     '<rect y="186" width="600" height="74" fill="#7A5236"/>' +
     '<path d="M0 214H600M0 238H600" stroke="#5E3E28" stroke-width="4"/>' + sprouts + '</svg>';
-  const heroUri = 'data:image/svg+xml,' + encodeURIComponent(heroSvg);
+  const heroUri = round => 'data:image/svg+xml,' + encodeURIComponent(heroSvg(round));
 
   const html = `<!DOCTYPE html>
 <html lang="en" xmlns="http://www.w3.org/1999/xhtml">
@@ -43,7 +45,7 @@
   @media (max-width: 620px) {
     .container { width: 100% !important; }
     .px { padding-left: 22px !important; padding-right: 22px !important; }
-    .stack { display: block !important; width: 100% !important; box-sizing: border-box; }
+    .stack { display: block !important; width: 100% !important; padding: 0 !important; box-sizing: border-box; }
     .stack + .stack { padding-top: 14px !important; }
     .h1 { font-size: 30px !important; line-height: 34px !important; }
   }
@@ -66,7 +68,7 @@
     <tr><td class="px" style="padding:26px 40px 18px;">
       <a href="https://fernwood-garden.example/?utm_source=newsletter&amp;utm_medium=email&amp;utm_campaign=spring-2026"><img src="cid:logo.fernwood@example" width="220" height="44" alt="Fernwood Community Garden" style="display:block;border:0;"></a>
     </td></tr>
-    <tr><td><img src="${heroUri}" width="600" style="display:block;width:100%;height:auto;border:0;"></td></tr>
+    <tr><td><img src="${heroUri(1)}" width="600" style="display:block;width:100%;height:auto;border:0;"></td></tr>
     <tr><td class="px" style="padding:30px 40px 6px;font-family:Georgia,'Times New Roman',serif;">
       <p class="soft" style="margin:0 0 10px;font-family:Arial,Helvetica,sans-serif;font-size:12px;letter-spacing:2px;text-transform:uppercase;color:#5B7A62;">Saturday, April 11 &middot; 9 am&ndash;1 pm</p>
       <h1 class="h1 ink" style="margin:0 0 16px;font-size:36px;line-height:40px;color:#1E3524;font-weight:700;">Spring Planting Day is almost here</h1>
@@ -142,7 +144,29 @@ Unsubscribe: https://fernwood-garden.example/unsubscribe?u=4471
     return btoa(bin).replace(/.{76}/g, '$&\r\n');
   };
 
-  const eml = [
+  // [what round 1 says, what round 2 says]. Each has to be in round 1 word for word.
+  const HTML_EDITS = [
+    ['9 am&ndash;1 pm', '9 am&ndash;2 pm'],
+    ['Hi {{first_name}},', 'Hi Alex,'],
+    ['New gardeners are welcome; we&rsquo;ll pair you with someone who has done this before.', 'New gardeners are welcome. We&rsquo;ll pair you with someone who knows the beds.'],
+    [`<img src="${heroUri(1)}"`, `<img src="${heroUri(2)}" alt="Rows of seedlings under a low sun"`],
+    ['.example/plots?', '.example/plots/reserve?'],
+    [' Labels and pots are at the shed.', ''],
+    ['click here</a>', 'choose a shift</a>'],
+    ['http://maps.', 'https://maps.'],
+    ['and the calendar invite is attached.</p>', 'and the calendar invite is attached.</p>\n      <p class="ink" style="margin:12px 0 0;">If it rains, we&rsquo;ll meet on Sunday, April 12 instead.</p>'],
+    ['class="btn" style="background:#2F6B3B;', 'class="btn" style="background:#C2571A;'],
+  ];
+  const TEXT_EDITS = [
+    ['9 am–1 pm', '9 am–2 pm'],
+    ['Hi {{first_name}},', 'Hi Alex,'],
+    ['New gardeners are welcome; we\'ll pair you with someone who has done this before.', 'New gardeners are welcome. We\'ll pair you with someone who knows the beds.'],
+    ['.example/plots', '.example/plots/reserve'],
+    ['http://maps.', 'https://maps.'],
+  ];
+  const edit = (s, edits) => edits.reduce((r, [from, to]) => r.replace(from, () => to), s);
+
+  const eml = m => [
     'Return-Path: <bounce-4471@mail.fernwood-garden.example>',
     'Received: from mail.fernwood-garden.example (mail.fernwood-garden.example [192.0.2.25])',
     '\tby mx.example.com with ESMTPS id 7Hq2Lk; Wed, 18 Mar 2026 09:30:04 -0500',
@@ -152,8 +176,8 @@ Unsubscribe: https://fernwood-garden.example/unsubscribe?u=4471
     ' dkim=pass header.d=fernwood-garden.example; dmarc=pass header.from=fernwood-garden.example',
     'From: Fernwood Community Garden <hello@fernwood-garden.example>',
     'To: Alex Rivera <alex.rivera@example.com>',
-    'Subject: =?UTF-8?Q?Spring_Planting_Day_is_almost_here_=F0=9F=8C=B1?=',
-    'Date: Wed, 18 Mar 2026 09:30:00 -0500',
+    m.subject,
+    'Date: ' + m.date,
     'Message-ID: <spring-2026.4471@fernwood-garden.example>',
     'List-Unsubscribe: <https://fernwood-garden.example/unsubscribe?u=4471>, <mailto:unsubscribe@fernwood-garden.example>',
     'List-Unsubscribe-Post: List-Unsubscribe=One-Click',
@@ -168,7 +192,7 @@ Unsubscribe: https://fernwood-garden.example/unsubscribe?u=4471
     'Content-Type: text/plain; charset=utf-8',
     'Content-Transfer-Encoding: base64',
     '',
-    b64(text),
+    b64(m.text),
     '--fw-alt-01',
     'Content-Type: multipart/related; boundary="fw-rel-01"; type="text/html"',
     '',
@@ -176,7 +200,7 @@ Unsubscribe: https://fernwood-garden.example/unsubscribe?u=4471
     'Content-Type: text/html; charset=utf-8',
     'Content-Transfer-Encoding: 8bit',
     '',
-    html,
+    m.html,
     '--fw-rel-01',
     'Content-Type: image/svg+xml; name="fernwood-logo.svg"',
     'Content-Transfer-Encoding: base64',
@@ -198,8 +222,16 @@ Unsubscribe: https://fernwood-garden.example/unsubscribe?u=4471
     '',
   ].join('\r\n');
 
+  const file = (name, m) => ({ name, bytes: () => new TextEncoder().encode(eml(m)) });
   root.MailSample = {
-    name: 'fernwood-spring-newsletter.eml',
-    bytes: () => new TextEncoder().encode(eml),
+    rounds: [
+      file('fernwood-spring-newsletter.eml', {
+        subject: 'Subject: =?UTF-8?Q?Spring_Planting_Day_is_almost_here_=F0=9F=8C=B1?=', date: 'Wed, 18 Mar 2026 09:30:00 -0500', html, text,
+      }),
+      file('fernwood-spring-newsletter-r2.eml', {
+        subject: 'Subject: =?UTF-8?Q?Spring_Planting_Day_is_Saturday_=F0=9F=8C=B1?=', date: 'Fri, 20 Mar 2026 14:05:00 -0500',
+        html: edit(html, HTML_EDITS).split('utm_campaign=spring-2026').join('utm_campaign=planting-day'), text: edit(text, TEXT_EDITS),
+      }),
+    ],
   };
 })(typeof self !== 'undefined' ? self : this);

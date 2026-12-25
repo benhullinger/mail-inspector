@@ -3,14 +3,16 @@
 <head>
 <meta charset="utf-8">
 <meta name="viewport" content="width=device-width, initial-scale=1">
+<!-- Only this app's own script files may run, so nothing inside an email can. file: is for opening this page from disk. -->
+<meta http-equiv="Content-Security-Policy" content="script-src 'self' file:; base-uri 'none'">
 <title>Mail Inspector</title>
-<meta name="description" content="Inspect .eml, .msg and HTML emails in your browser: preview at phone widths and in dark mode, check links, images, alt text, Gmail clipping and headers. Nothing is uploaded.">
+<meta name="description" content="Inspect .eml, .msg, HTML and zipped emails in your browser: preview at phone widths and in dark mode, check links, images, alt text and Gmail clipping, and compare two versions side by side. Nothing is uploaded.">
 <link rel="icon" type="image/x-icon" href="favicon.ico">
 <link rel="preconnect" href="https://fonts.googleapis.com">
 <link rel="preconnect" href="https://fonts.gstatic.com" crossorigin>
 <link rel="stylesheet" href="https://fonts.googleapis.com/css2?family=Darker+Grotesque:wght@500;600;700;800;900&amp;family=JetBrains+Mono:wght@400;500;700&amp;display=swap">
 <link rel="stylesheet" href="css/app.css">
-<script>try { var t = localStorage.getItem('mi-theme'); if (t === 'light' || t === 'dark') document.documentElement.setAttribute('data-theme', t); } catch (e) {}</script>
+<script src="js/theme.js"></script>
 </head>
 <body>
 <div class="app" id="app" data-view="list">
@@ -35,11 +37,17 @@
       <span class="count" id="count">0</span>
       <button class="link-btn" id="clear-btn" data-act="clear" hidden>Clear all</button>
     </div>
-    <button class="add" id="add" data-act="pick" type="button">
-      <span class="add-label">+ Add email</span>
-      <span class="add-sub">.eml .msg .html .zip — drop or paste</span>
-    </button>
-    <input type="file" id="file-input" multiple hidden accept=".eml,.msg,.html,.htm,.mht,.mhtml,.emlx,.txt,.zip,message/rfc822,application/vnd.ms-outlook,text/html,application/zip">
+    <div class="add-row">
+      <button class="add" id="add" data-act="pick" type="button">
+        <span class="add-label">+ Add email</span>
+        <span class="add-sub">.eml .msg .html .zip — drop or paste</span>
+      </button>
+      <button class="add add-folder" data-act="pick-folder" type="button" title="Add an unzipped folder with index.html and its assets">
+        <svg width="20" height="16" viewBox="0 0 20 16" fill="none" stroke="currentColor" stroke-width="1.7" aria-hidden="true"><path d="M1 14.5v-13h6l2 2.5h10v10.5Z"/></svg>
+        <span class="add-sub">Folder</span>
+      </button>
+    </div>
+    <input type="file" id="file-input" multiple hidden accept=".eml,.msg,.oft,.html,.htm,.mht,.mhtml,.emlx,.txt,.zip,message/rfc822,application/vnd.ms-outlook,text/html,application/zip">
     <input type="file" id="folder-input" hidden webkitdirectory>
     <div class="search"><input type="search" id="search" placeholder="Search" aria-label="Search emails" autocomplete="off"></div>
     <div class="list" id="list" role="listbox" aria-label="Emails"></div>
@@ -59,8 +67,9 @@
   <dl class="keys">
     <dt><kbd>J</kbd> <kbd>K</kbd></dt><dd>Next / previous email</dd>
     <dt><kbd>/</kbd></dt><dd>Search the inbox</dd>
-    <dt><kbd>1</kbd> – <kbd>5</kbd></dt><dd>Preview, Source, Text, Headers, Attachments</dd>
-    <dt><kbd>W</kbd></dt><dd>Cycle preview width</dd>
+    <dt><kbd>1</kbd> – <kbd>6</kbd></dt><dd>Preview, Source, Text, Headers, Attachments, Compare</dd>
+    <dt><kbd>N</kbd> <kbd>P</kbd></dt><dd>Next / previous change, when comparing</dd>
+    <dt><kbd>W</kbd></dt><dd>Change the preview width</dd>
     <dt><kbd>D</kbd></dt><dd>Cycle light, dark and inverted preview</dd>
     <dt><kbd>B</kbd></dt><dd>Block or show images</dd>
     <dt><kbd>I</kbd></dt><dd>Show or hide the inspector</dd>
@@ -73,8 +82,12 @@
 
 <script src="js/mime.js"></script>
 <script src="js/msg.js"></script>
+<script src="js/refs.js"></script>
 <script src="js/zip.js"></script>
+<script src="js/assets.js"></script>
 <script src="js/inspect.js"></script>
+<script src="js/compare.js"></script>
+<script src="js/compare-view.js"></script>
 <script src="js/sample.js"></script>
 <script src="js/app.js"></script>
 </body>

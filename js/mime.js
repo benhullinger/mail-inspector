@@ -519,8 +519,9 @@
     const msg = emptyMessage('html');
     msg.html = decodeHtmlBytes(u8);
     const t = /<title[^>]*>([\s\S]*?)<\/title>/i.exec(msg.html);
-    msg.subject = (t ? decodeEntities(t[1]).replace(/\s+/g, ' ').trim() : '') ||
-      String(filename || 'Untitled').replace(/\.[^.]+$/, '');
+    const title = t ? decodeEntities(t[1]).replace(/\s+/g, ' ').trim() : '';
+    msg.subject = title || String(filename || 'Untitled').replace(/\.[^.]+$/, '');
+    msg.untitled = !title;
     return msg;
   }
 
